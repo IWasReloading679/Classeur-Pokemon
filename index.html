@@ -1,0 +1,166 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Classeur">
+<meta name="apple-mobile-web-app-status-bar-style" content="black"><link rel="apple-touch-icon" href="icone.png">
+<title>Mon classeur Pokémon</title>
+<style>
+body{margin:0;background:#262624;color:#faf9f5;font:16px -apple-system,sans-serif;padding:12px 12px calc(40px + env(safe-area-inset-bottom))}
+button,select,input,.btn{font:inherit;font-size:16px;background:#30302e;color:#faf9f5;border:1px solid #4a4a47;border-radius:10px;padding:9px 12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}select{flex:1;min-width:0}.on{background:#d97757}
+#values{background:#30302e;border-radius:10px;padding:12px;font-weight:700;margin-bottom:8px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:8px}
+.card{aspect-ratio:63/88;position:relative;border:3px solid transparent;border-radius:10px;background:#30302e;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;overflow:hidden;font-size:13px;padding:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
+.card img{position:absolute;width:100%;height:100%;object-fit:contain;filter:grayscale(1) brightness(.45);pointer-events:none}
+.card.have{border-color:#d97757}.card.have img{filter:none}
+dialog{background:#262624;color:#faf9f5;border:1px solid #d97757;border-radius:14px;width:85%;max-height:80vh}
+dialog button,dialog a,dialog input{display:block;width:100%;box-sizing:border-box;margin-top:8px;text-align:left;color:#faf9f5}
+</style></head><body>
+<div class="row"><select id="sets" aria-label="Série"></select><button id="cur"></button><button id="ref" aria-label="Actualiser les prix">⟳</button></div>
+<div class="row"><button id="imp">Importer une série</button><button id="add">Article</button><button id="del">Supprimer</button></div>
+<div class="row"><button data-f="all">Toutes</button><button data-f="miss">Manquantes</button><button data-f="have">Possédées</button></div>
+<div id="values"></div>
+<div id="grid"></div>
+<p>Touche : possédée ou non. Appui long : valeur.</p>
+<div class="row"><button id="exp">Exporter</button><label class="btn">Restaurer <input type="file" id="file" accept=".json" hidden></label></div>
+<dialog id="dlg"></dialog>
+<script>
+const API='https://api.tcgdex.net/v2/en',$=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
+const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){alert('Mémoire pleine : exporte ta collection.')}};
+let sets=load('sets',{}),prices=load('prix',{}),cur=load('cur','CAD'),current=load('serie',null),filter='all',rate=load('taux',null);
+const busy=new Set(),save=()=>store('sets',sets);
+const get=u=>fetch(u).then(r=>{if(!r.ok)throw Error(r.status);return r.json()});
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const btn=(text,fn)=>{const b=el('button',text);b.onclick=fn;return b};
+const usd=o=>o[1]==='USD'?o[0]:rate?o[0]/rate:null;
+function money(v,o){
+  if(o&&o[1]===cur)v=o[0];else{if(o)v=usd(o);if(v==null||cur==='CAD'&&!rate)return '—';if(cur==='CAD')v*=rate}
+  return v.toFixed(2)+(cur==='CAD'?' $ CA':' $ US');
+}
+function values(){
+  let all=0,here=0,miss=0;
+  for(const [id,s] of Object.entries(sets)){
+    for(const key of [...Object.keys(s.owned),...(s.items||[]).map(i=>i.id)]){
+      const o=(s.manual||{})[key],v=o?usd(o):(prices[id+'|'+key]||[])[0];
+      if(v==null)miss++;else{all+=v;if(id===current)here+=v}
+      if(!o&&s.cards&&s.owned[key]&&!prices[id+'|'+key])price(id,key);
+    }
+  }
+  $('values').textContent=`Collection : ${money(all)} · Série : ${money(here)}`+(miss?` · ${miss} sans prix`:'');
+}
+const waiting=[];let active=0,timer;
+function price(id,card){
+  const key=id+'|'+card;if(busy.has(key))return;busy.add(key);waiting.push([key,id,card]);pump();
+}
+function pump(){
+  while(active<4&&waiting.length){
+    const [key,id,card]=waiting.shift();active++;
+    get(`${API}/cards/${encodeURIComponent(id+'-'+card)}`).then(d=>{
+      const row=Object.values((d.pricing||{}).tcgplayer||{}).find(r=>r&&r.marketPrice!=null);
+      prices[key]=[row?row.marketPrice:null,Date.now()];
+    }).catch(()=>{}).finally(()=>{active--;busy.delete(key);clearTimeout(timer);timer=setTimeout(()=>{store('prix',prices);values()},300);pump()});
+  }
+}
+function render(){
+  const ids=Object.keys(sets);if(!sets[current])current=ids[0]||null;store('serie',current);
+  $('sets').replaceChildren(...ids.map(i=>new Option(sets[i].name,i,false,i===current)));
+  $('cur').textContent=cur;
+  document.querySelectorAll('[data-f]').forEach(b=>b.className=b.dataset.f===filter?'on':'');
+  const s=sets[current],tiles=[];
+  if(s){
+    const cards=s.cards||Array.from({length:s.total},(_,i)=>({id:String(i+1),name:''}));
+    for(const c of cards){
+      const have=!!s.owned[c.id];
+      if(filter==='have'&&!have||filter==='miss'&&have)continue;
+      const t=tile(c.id,(s.names||{})[c.id]||c.name,false);
+      if(have)t.classList.add('have');
+      if(c.image){const img=el('img');img.loading='lazy';img.src=c.image+'/low.webp';img.alt=c.name;t.append(img)}
+      tiles.push(t);
+    }
+    if(filter!=='miss')for(const i of s.items||[]){const t=tile(i.id,i.name,true);t.classList.add('have');tiles.push(t)}
+  }
+  $('grid').replaceChildren(...tiles);values();
+}
+function tile(key,name,item){
+  const t=el('button',null,'card');let hold,long=false;
+  if(!item)t.append(el('b',key));t.append(el('span',name));
+  const stop=()=>clearTimeout(hold);
+  t.onpointerdown=()=>{long=false;hold=setTimeout(()=>{long=true;detail(key,name,item)},450)};
+  t.onpointerup=t.onpointerleave=t.onpointercancel=stop;
+  t.oncontextmenu=e=>e.preventDefault();
+  t.onclick=()=>{
+    if(long)return;if(item)return detail(key,name,true);
+    const o=sets[current].owned;
+    if(o[key])delete o[key];else o[key]=new Date().toLocaleDateString('en-CA');
+    save();if(filter==='all'){t.classList.toggle('have');values()}else render();
+  };
+  return t;
+}
+function open(...nodes){$('dlg').replaceChildren(...nodes,btn('Fermer',()=>$('dlg').close()));if(!$('dlg').open)$('dlg').showModal()}
+function ask(group,key,label,again){
+  const text=prompt(label);if(text===null)return;
+  const n=parseFloat(text.replace(',','.')),s=sets[current];if(!(n>=0))return;
+  s[group]=s[group]||{};
+  if(!n)delete s[group][key];else s[group][key]=group==='psa10'?n:[n,cur];
+  save();values();again();
+}
+function detail(key,name,item){
+  const id=current,s=sets[id],o=(s.manual||{})[key],psa=(s.psa10||{})[key];
+  if(!item&&!o&&s.cards&&!prices[id+'|'+key])price(id,key);
+  const again=()=>detail(key,name,item);
+  const link=el('a','Voir PriceCharting','btn');link.target='_blank';
+  link.href='https://www.pricecharting.com/search-products?type=prices&q='+encodeURIComponent(`pokemon ${s.name} ${name} ${item?'':key}`);
+  const nodes=[el('h3',name||key),el('p',(item?'Valeur : ':'Non gradée : ')+money((prices[id+'|'+key]||[])[0],o))];
+  if(!item)nodes.push(el('p','PSA 10 : '+money(psa)),btn('Saisir PSA 10 ($ US, 0 = effacer)',()=>ask('psa10',key,'PSA 10 en $ US',again)));
+  nodes.push(btn('Modifier la valeur (0 = en ligne)',()=>ask('manual',key,`Valeur en ${cur}`,again)),link);
+  if(item)nodes.push(btn('Supprimer l’article',()=>{if(confirm('Supprimer ?')){s.items=s.items.filter(i=>i.id!==key);delete (s.manual||{})[key];save();$('dlg').close();render()}}));
+  open(...nodes);
+}
+$('imp').onclick=async()=>{
+  const input=el('input'),list=el('div'),info=el('p','Chargement de la liste…');input.placeholder='Chercher (ex. celeb 30)';
+  open(el('h3','Importer une série'),input,info,list);
+  try{
+    const dates=load('dates',{}),all=await get(API+'/sets'),todo=all.filter(x=>!dates[x.id]);
+    for(let i=0;i<todo.length;i+=8)await Promise.all(todo.slice(i,i+8).map(x=>get(`${API}/sets/${encodeURIComponent(x.id)}`).then(d=>dates[x.id]=[d.releaseDate||'?',(d.serie||{}).id]).catch(()=>{})));
+    store('dates',dates);
+    const rows=all.map(x=>({...x,date:(dates[x.id]||[''])[0],serie:(dates[x.id]||[])[1]})).filter(x=>x.serie!=='tcgp').sort((a,b)=>b.date.localeCompare(a.date));
+    const show=()=>{
+      const words=input.value.toLowerCase().split(/\s+/);
+      list.replaceChildren(...rows.filter(r=>words.every(w=>`${r.name} ${r.date}`.toLowerCase().includes(w))).map(r=>btn(`${r.name} (${r.date})`,async()=>{
+        info.textContent='Importation…';
+        try{
+          const d=await get(`${API}/sets/${encodeURIComponent(r.id)}`),old=sets[r.id]||{};
+          sets[r.id]={owned:{},names:{},...old,name:d.name,total:d.cards.length,cards:d.cards.map(c=>({id:c.localId,name:c.name,image:c.image}))};
+          current=r.id;save();$('dlg').close();render();
+        }catch(e){info.textContent='Échec de l’importation.'}
+      })));
+    };
+    info.textContent='';input.oninput=show;show();
+  }catch(e){info.textContent='Impossible de charger la liste. Vérifie internet.'}
+};
+$('add').onclick=()=>{
+  if(!sets[current])return alert('Importe d’abord une série.');
+  const name=(prompt('Nom de l’article (ETB, UPC…)')||'').trim();if(!name)return;
+  const key='i'+Date.now();(sets[current].items=sets[current].items||[]).push({id:key,name});save();render();detail(key,name,true);
+};
+$('del').onclick=()=>{if(sets[current]&&confirm(`Supprimer « ${sets[current].name} » ?`)){delete sets[current];save();render()}};
+$('sets').onchange=e=>{current=e.target.value;render()};
+$('cur').onclick=()=>{cur=cur==='CAD'?'USD':'CAD';store('cur',cur);render()};
+$('ref').onclick=()=>{prices={};store('prix',prices);fx();values()};
+document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{filter=b.dataset.f;render()});
+$('exp').onclick=async()=>{
+  const file=new File([JSON.stringify(sets)],'classeur.json',{type:'application/json'});
+  if(navigator.canShare&&navigator.canShare({files:[file]}))return navigator.share({files:[file]}).catch(()=>{});
+  const a=el('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();
+};
+$('file').onchange=async e=>{
+  try{
+    const data=JSON.parse(await e.target.files[0].text());
+    if(!Object.values(data).every(s=>s&&s.name&&s.owned&&s.total))throw 0;
+    if(confirm('Remplacer les séries du même nom par la sauvegarde ?')){Object.assign(sets,data);save();render()}
+  }catch(err){alert('Ce fichier n’est pas un classeur.')}
+  e.target.value='';
+};
+function fx(){get('https://www.bankofcanada.ca/valet/observations/FXUSDCAD/json?recent=1').then(d=>{rate=+d.observations.at(-1).FXUSDCAD.v;store('taux',rate);values()}).catch(()=>{})}
+render();fx();
+</script></body></html>
